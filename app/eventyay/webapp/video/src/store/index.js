@@ -15,11 +15,12 @@ import moment from 'lib/timetravelMoment'
 import { normalizeIframeConsentDomain } from 'lib/iframeConsentDomain'
 import {
 	STREAM_POLL_BASE_DELAY,
+	initialStreamPollDelay,
 	isPermanentStreamPollError,
 	nextStreamPollDelay,
-	shouldPauseStreamPoll,
 	shouldStopAfterTransientErrors,
 	streamPollJitter,
+	usesHttpStreamFallback,
 } from './streamPolling'
 
 export default new Vuex.Store({
@@ -46,7 +47,7 @@ export default new Vuex.Store({
 		streamPollInterval: null,
 		streamVisibilityHandler: null,
 		streamPollingErrorCount: 0,
-		streamPollingRetryDelay: 60000,
+		streamPollingRetryDelay: STREAM_POLL_BASE_DELAY,
 		lastKnownStreamId: null,
 		now: moment(),
 		unblockedIframeDomains: new Set(
@@ -184,17 +185,13 @@ export default new Vuex.Store({
 				// 	// TODO return after profile update?
 				// }
 				dispatch('schedule/fetch', {root: true})
-				if (state.streamVisibilityHandler && state.activeRoom?.id) {
-					dispatch('startStreamPolling', state.activeRoom.id)
-				}
+				dispatch('refreshStreamPolling')
 			})
 			api.on('closed', (code) => {
 				state.connected = false
 				state.socketCloseCode = code
 				dispatch('chat/disconnected', {root: true})
-				if (state.streamVisibilityHandler && state.activeRoom?.id) {
-					dispatch('startStreamPolling', state.activeRoom.id)
-				}
+				dispatch('refreshStreamPolling')
 			})
 			api.on('error', error => {
 				switch (error.code) {
@@ -266,15 +263,22 @@ export default new Vuex.Store({
 				commit('setLastKnownStreamId', streamId)
 			}
 		},
+		refreshStreamPolling({state, dispatch}) {
+			if (state.streamVisibilityHandler && state.activeRoom?.id) {
+				dispatch('startStreamPolling', state.activeRoom.id)
+			}
+		},
 		startStreamPolling({state, commit, dispatch}, roomId) {
 			dispatch('stopStreamPolling')
+
+			const roomFor = () => state.rooms?.find(r => r.id === roomId)
 
 			const scheduleNext = (delay) => {
 				commit('setStreamPollInterval', setTimeout(tick, delay))
 			}
 
 			const onVisibilityChange = () => {
-				if (shouldPauseStreamPoll(document.hidden)) {
+				if (document.hidden) {
 					if (state.streamPollInterval) {
 						clearTimeout(state.streamPollInterval)
 						commit('setStreamPollInterval', null)
@@ -309,38 +313,33 @@ export default new Vuex.Store({
 					dispatch('stopStreamPolling')
 					return
 				}
-				if (shouldPauseStreamPoll(document.hidden)) {
+				if (document.hidden) {
 					return
 				}
-				if (state.connected) {
-					const room = state.rooms?.find(r => r.id === roomId)
-					if (!room?.currentStream) {
-						try {
-							await dispatch('fetchCurrentStream', roomId)
-						} catch (error) {
-							handlePollError(error, {reschedule: false})
-						}
-					}
+				const hasCurrentStream = !!roomFor()?.currentStream
+				if (!usesHttpStreamFallback(state.connected, hasCurrentStream)) {
 					return
 				}
 				try {
 					await dispatch('fetchCurrentStream', roomId)
+					if (state.connected) {
+						return
+					}
 					state.streamPollingErrorCount = 0
 					state.streamPollingRetryDelay = STREAM_POLL_BASE_DELAY
 					scheduleNext(streamPollJitter(STREAM_POLL_BASE_DELAY))
 				} catch (error) {
-					handlePollError(error)
+					handlePollError(error, {reschedule: !state.connected})
 				}
 			}
 
 			state.streamVisibilityHandler = onVisibilityChange
 			document.addEventListener('visibilitychange', onVisibilityChange)
 
-			const room = state.rooms?.find(r => r.id === roomId)
-			if (state.connected && room?.currentStream) {
+			if (!usesHttpStreamFallback(state.connected, !!roomFor()?.currentStream)) {
 				return
 			}
-			scheduleNext(state.connected ? Math.random() * 15000 : streamPollJitter(0))
+			scheduleNext(initialStreamPollDelay(state.connected))
 		},
 		stopStreamPolling({state, commit}) {
 			if (state.streamPollInterval) {

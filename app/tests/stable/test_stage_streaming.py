@@ -495,17 +495,17 @@ def test_stream_schedule_has_room_time_index():
 def test_current_stream_response_sets_cache_headers_and_etag():
     from django.test import RequestFactory
 
-    from eventyay.api.views.room import _current_stream_http_response
+    from eventyay.api.views.room import current_stream_http_response
 
     data = {'id': 9, 'updated_at': '2026-08-15T10:00:00+00:00', 'url': 'https://example.com/live.m3u8'}
-    response = _current_stream_http_response(RequestFactory().get('/'), data)
+    response = current_stream_http_response(RequestFactory().get('/'), data)
     assert response.status_code == 200
     assert 'max-age=30' in response['Cache-Control']
     assert 'public' in response['Cache-Control']
     assert response['ETag']
     assert response['Last-Modified']
 
-    not_modified = _current_stream_http_response(
+    not_modified = current_stream_http_response(
         RequestFactory().get('/', HTTP_IF_NONE_MATCH=response['ETag']),
         data,
     )
@@ -515,10 +515,10 @@ def test_current_stream_response_sets_cache_headers_and_etag():
 def test_current_stream_authenticated_response_is_not_stored():
     from django.test import RequestFactory
 
-    from eventyay.api.views.room import _current_stream_http_response
+    from eventyay.api.views.room import current_stream_http_response
 
     request = RequestFactory().get('/', HTTP_AUTHORIZATION='Bearer token')
-    response = _current_stream_http_response(request, {'id': 1, 'updated_at': '2026-08-15T10:00:00+00:00'})
+    response = current_stream_http_response(request, {'id': 1, 'updated_at': '2026-08-15T10:00:00+00:00'})
     assert 'no-store' in response['Cache-Control']
 
 

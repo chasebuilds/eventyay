@@ -44,7 +44,7 @@ def csrf_failure(request, reason=''):
     return HttpResponseForbidden(t.render(c), content_type='text/html')
 
 
-def _wants_lightweight_404(request):
+def wants_json_404(request):
     path = request.path or ''
     if path.startswith('/api/'):
         return True
@@ -54,7 +54,7 @@ def _wants_lightweight_404(request):
 
 @requires_csrf_token
 def page_not_found(request, exception):
-    if _wants_lightweight_404(request):
+    if wants_json_404(request):
         return JsonResponse({'detail': 'Not found.'}, status=404)
 
     r = HttpResponseNotFound(

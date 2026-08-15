@@ -24,6 +24,9 @@ from eventyay.features.live.channels import GROUP_ROOM
 
 
 NONE_SENTINEL = 'none'
+CURRENT_STREAM_IDLE_CACHE_TTL = 30
+CURRENT_STREAM_MAX_CACHE_TTL = 60
+CURRENT_STREAM_HTTP_MAX_AGE = 30
 
 
 def current_stream_cache_key(room_id):
@@ -34,22 +37,21 @@ def invalidate_current_stream_cache(room_id):
     cache.delete(current_stream_cache_key(room_id))
 
 
-def _isoformat(value):
-    return value.isoformat() if value else None
+def serialize_current_stream(current):
+    def isoformat(value):
+        return value.isoformat() if value else None
 
-
-def _serialize_current_stream(current):
     return {
         'id': current.pk,
         'room': current.room_id,
         'title': current.title,
         'url': current.url,
-        'start_time': _isoformat(current.start_time),
-        'end_time': _isoformat(current.end_time),
+        'start_time': isoformat(current.start_time),
+        'end_time': isoformat(current.end_time),
         'stream_type': current.stream_type,
         'config': current.config,
-        'created_at': _isoformat(current.created_at),
-        'updated_at': _isoformat(current.updated_at),
+        'created_at': isoformat(current.created_at),
+        'updated_at': isoformat(current.updated_at),
     }
 
 
@@ -62,12 +64,12 @@ def get_cached_current_stream_data(room):
 
     current = room.get_current_stream()
     if not current:
-        cache.set(key, NONE_SENTINEL, 30)
+        cache.set(key, NONE_SENTINEL, CURRENT_STREAM_IDLE_CACHE_TTL)
         return None
 
-    data = _serialize_current_stream(current)
+    data = serialize_current_stream(current)
     remaining = int((current.end_time - now()).total_seconds())
-    cache.set(key, data, min(60, max(1, remaining)))
+    cache.set(key, data, min(CURRENT_STREAM_MAX_CACHE_TTL, max(1, remaining)))
     return data
 
 

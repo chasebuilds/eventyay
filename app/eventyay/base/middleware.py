@@ -447,10 +447,14 @@ LOAD_SHED_EXEMPT_PREFIXES = ('/healthcheck',)
 LOAD_SHED_EXEMPT_PATHS = ('/checkin/redeem/', '/checkinlists/')
 
 
-def _is_load_shed_exempt(path):
+def is_load_shed_exempt(path):
     return path.startswith(LOAD_SHED_EXEMPT_PREFIXES) or any(
         fragment in path for fragment in LOAD_SHED_EXEMPT_PATHS
     )
+
+
+def should_skip_session_save(response, modified):
+    return response.status_code == 404 and not modified
 
 
 class LoadSheddingMiddleware:
@@ -465,22 +469,21 @@ class LoadSheddingMiddleware:
     def __call__(self, request):
         if MAX_CONCURRENT_REQUESTS <= 0:
             return self.get_response(request)
-        if _is_load_shed_exempt(request.path):
+        if is_load_shed_exempt(request.path):
             return self.get_response(request)
 
-        cls = type(self)
-        with cls.lock:
-            if cls.active_requests >= MAX_CONCURRENT_REQUESTS:
+        with LoadSheddingMiddleware.lock:
+            if LoadSheddingMiddleware.active_requests >= MAX_CONCURRENT_REQUESTS:
                 response = JsonResponse(
                     {'detail': 'Server is temporarily overloaded. Please try again shortly.'},
                     status=503,
                 )
                 response['Retry-After'] = '10'
                 return response
-            cls.active_requests += 1
+            LoadSheddingMiddleware.active_requests += 1
 
         try:
             return self.get_response(request)
         finally:
-            with cls.lock:
-                cls.active_requests -= 1
+            with LoadSheddingMiddleware.lock:
+                LoadSheddingMiddleware.active_requests -= 1

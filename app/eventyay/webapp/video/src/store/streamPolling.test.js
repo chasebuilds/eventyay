@@ -6,10 +6,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
 	STREAM_POLL_MAX_DELAY,
+	httpErrorStatus,
+	isAuthFailureError,
 	isPermanentStreamPollError,
 	nextStreamPollDelay,
-	shouldPauseStreamPoll,
 	shouldStopAfterTransientErrors,
+	usesHttpStreamFallback,
 } from './streamPolling.js'
 
 test('permanent errors stop polling on 400, 401, and 403', () => {
@@ -21,15 +23,23 @@ test('permanent errors stop polling on 400, 401, and 403', () => {
 	assert.equal(isPermanentStreamPollError({}), false)
 })
 
+test('auth failures are 401 and 403', () => {
+	assert.equal(isAuthFailureError({status: 401}), true)
+	assert.equal(isAuthFailureError({response: {status: 403}}), true)
+	assert.equal(isAuthFailureError({status: 404}), false)
+	assert.equal(httpErrorStatus({response: {status: 403}}), 403)
+})
+
 test('transient errors double the delay until the cap', () => {
 	assert.equal(nextStreamPollDelay(60000), 120000)
 	assert.equal(nextStreamPollDelay(200000), STREAM_POLL_MAX_DELAY)
 	assert.equal(nextStreamPollDelay(STREAM_POLL_MAX_DELAY), STREAM_POLL_MAX_DELAY)
 })
 
-test('polling pauses while the tab is hidden', () => {
-	assert.equal(shouldPauseStreamPoll(true), true)
-	assert.equal(shouldPauseStreamPoll(false), false)
+test('HTTP fallback runs when the socket is down or the current stream is missing', () => {
+	assert.equal(usesHttpStreamFallback(true, true), false)
+	assert.equal(usesHttpStreamFallback(true, false), true)
+	assert.equal(usesHttpStreamFallback(false, true), true)
 })
 
 test('polling stops after five consecutive transient errors', () => {

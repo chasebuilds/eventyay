@@ -25,6 +25,7 @@ import features from 'features'
 import config from 'config'
 import { loadThemeConfig } from 'theme'
 import 'webrtc-adapter'
+import { isAuthFailureError } from 'store/streamPolling'
 
 function ensureWebsiteFontsLoaded() {
   if (document.head.querySelector('link[data-eventyay-fonts]')) {
@@ -146,8 +147,7 @@ async function init({ token, inviteToken }) {
     try {
       await store.dispatch('notifications/pollExternals')
     } catch (error) {
-      const status = error?.status ?? error?.response?.status
-      if ([401, 403].includes(status) && notificationPollInterval) {
+      if (isAuthFailureError(error) && notificationPollInterval) {
         clearInterval(notificationPollInterval)
         notificationPollInterval = null
       }

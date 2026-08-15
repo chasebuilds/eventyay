@@ -21,10 +21,13 @@ from eventyay.base.exporters.room_broadcast import (
     VideoRoomBroadcastConfigurationExporter,
 )
 from eventyay.base.models.room import Room
-from eventyay.base.services.room import get_cached_current_stream_data
+from eventyay.base.services.room import (
+    CURRENT_STREAM_HTTP_MAX_AGE,
+    get_cached_current_stream_data,
+)
 
 
-def _current_stream_http_response(request, data):
+def current_stream_http_response(request, data):
     if data:
         etag = hashlib.md5(
             f'{data.get("id")}:{data.get("updated_at")}'.encode(),
@@ -51,7 +54,10 @@ def _current_stream_http_response(request, data):
         patch_cache_control(response, no_store=True)
     else:
         patch_cache_control(
-            response, max_age=30, public=True, stale_while_revalidate=60
+            response,
+            max_age=CURRENT_STREAM_HTTP_MAX_AGE,
+            public=True,
+            stale_while_revalidate=60,
         )
     return response
 
@@ -154,7 +160,7 @@ class RoomViewSet(PretalxViewSetMixin, viewsets.ModelViewSet):
     def current_stream(self, request, pk=None, **kwargs):
         room = self.get_object()
         data = get_cached_current_stream_data(room)
-        return _current_stream_http_response(request, data)
+        return current_stream_http_response(request, data)
 
     @extend_schema(
         summary="Get Next Stream",
