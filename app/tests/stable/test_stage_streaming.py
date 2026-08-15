@@ -378,18 +378,18 @@ def test_api_404_does_not_render_template(monkeypatch):
     get_template.assert_not_called()
 
 
-def test_html_404_still_renders_template(monkeypatch):
+def test_html_404_returns_static_page(monkeypatch):
     from django.http import Http404
     from django.test import RequestFactory
 
     from eventyay.base.views.errors import page_not_found
 
-    template = MagicMock()
-    template.render.return_value = '<html>404</html>'
-    monkeypatch.setattr('eventyay.base.views.errors.get_template', lambda name: template)
+    get_template = MagicMock()
+    monkeypatch.setattr('eventyay.base.views.errors.get_template', get_template)
     response = page_not_found(RequestFactory().get('/missing-page'), Http404())
     assert response.status_code == 404
-    template.render.assert_called_once()
+    assert b'404 Not Found' in response.content
+    get_template.assert_not_called()
 
 
 @contextmanager
@@ -483,3 +483,65 @@ def test_nginx_drops_scanner_paths():
     assert '.env' in text
     assert '.git(/|$)' in text
     assert 'backlog=4096' in text
+    assert 'limit_req_zone' in text
+    assert 'zone=scanner_limit' in text
+
+
+def test_stream_schedule_has_room_time_index():
+    fields = [tuple(index.fields) for index in StreamSchedule._meta.indexes]
+    assert ('room', 'start_time', 'end_time') in fields
+
+
+def test_current_stream_response_sets_cache_headers_and_etag():
+    from django.test import RequestFactory
+
+    from eventyay.api.views.room import _current_stream_http_response
+
+    data = {'id': 9, 'updated_at': '2026-08-15T10:00:00+00:00', 'url': 'https://example.com/live.m3u8'}
+    response = _current_stream_http_response(RequestFactory().get('/'), data)
+    assert response.status_code == 200
+    assert 'max-age=30' in response['Cache-Control']
+    assert 'public' in response['Cache-Control']
+    assert response['ETag']
+    assert response['Last-Modified']
+
+    not_modified = _current_stream_http_response(
+        RequestFactory().get('/', HTTP_IF_NONE_MATCH=response['ETag']),
+        data,
+    )
+    assert not_modified.status_code == 304
+
+
+def test_current_stream_authenticated_response_is_not_stored():
+    from django.test import RequestFactory
+
+    from eventyay.api.views.room import _current_stream_http_response
+
+    request = RequestFactory().get('/', HTTP_AUTHORIZATION='Bearer token')
+    response = _current_stream_http_response(request, {'id': 1, 'updated_at': '2026-08-15T10:00:00+00:00'})
+    assert 'no-store' in response['Cache-Control']
+
+
+def test_unmodified_404_does_not_save_session():
+    from django.http import HttpResponse
+    from django.test import RequestFactory
+
+    from eventyay.common.middleware.domains import SessionMiddleware
+
+    saved = []
+
+    class FakeSession:
+        accessed = True
+        modified = False
+
+        def is_empty(self):
+            return False
+
+        def save(self):
+            saved.append(1)
+
+    request = RequestFactory().get('/missing-page')
+    request.session = FakeSession()
+    middleware = SessionMiddleware(lambda req: HttpResponse(status=404))
+    middleware.process_response(request, HttpResponse(status=404))
+    assert saved == []

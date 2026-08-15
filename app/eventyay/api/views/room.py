@@ -1,6 +1,11 @@
+import hashlib
+from datetime import datetime
+
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
 from django.http import HttpResponse
+from django.utils.cache import patch_cache_control
+from django.utils.http import http_date
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import exceptions, pagination, status, viewsets
 from rest_framework.decorators import action
@@ -17,6 +22,38 @@ from eventyay.base.exporters.room_broadcast import (
 )
 from eventyay.base.models.room import Room
 from eventyay.base.services.room import get_cached_current_stream_data
+
+
+def _current_stream_http_response(request, data):
+    if data:
+        etag = hashlib.md5(
+            f'{data.get("id")}:{data.get("updated_at")}'.encode(),
+            usedforsecurity=False,
+        ).hexdigest()
+        etag_header = f'"{etag}"'
+        if_none_match = request.headers.get('If-None-Match', '')
+        if etag_header in {part.strip() for part in if_none_match.split(',')}:
+            response = Response(status=304)
+        else:
+            response = Response(data)
+        response['ETag'] = etag_header
+        updated = data.get('updated_at')
+        if updated:
+            try:
+                stamp = datetime.fromisoformat(str(updated).replace('Z', '+00:00'))
+                response['Last-Modified'] = http_date(stamp.timestamp())
+            except ValueError:
+                pass
+    else:
+        response = Response(status=404)
+
+    if request.headers.get('Authorization'):
+        patch_cache_control(response, no_store=True)
+    else:
+        patch_cache_control(
+            response, max_age=30, public=True, stale_while_revalidate=60
+        )
+    return response
 
 
 class RoomPagination(pagination.LimitOffsetPagination):
@@ -117,9 +154,7 @@ class RoomViewSet(PretalxViewSetMixin, viewsets.ModelViewSet):
     def current_stream(self, request, pk=None, **kwargs):
         room = self.get_object()
         data = get_cached_current_stream_data(room)
-        if data:
-            return Response(data)
-        return Response(status=404)
+        return _current_stream_http_response(request, data)
 
     @extend_schema(
         summary="Get Next Stream",

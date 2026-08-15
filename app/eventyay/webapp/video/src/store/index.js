@@ -13,19 +13,14 @@ import schedule from './schedule'
 import notifications from './notifications'
 import moment from 'lib/timetravelMoment'
 import { normalizeIframeConsentDomain } from 'lib/iframeConsentDomain'
-
-const STREAM_POLL_BASE_DELAY = 60000
-const STREAM_POLL_MAX_DELAY = 300000
-const STREAM_POLL_MAX_TRANSIENT_ERRORS = 5
-const STREAM_POLL_PERMANENT_STATUSES = [400, 401, 403]
-
-function isPermanentStreamPollError(error) {
-	return STREAM_POLL_PERMANENT_STATUSES.includes(error?.status)
-}
-
-function streamPollJitter(ms) {
-	return ms + Math.random() * 2000
-}
+import {
+	STREAM_POLL_BASE_DELAY,
+	isPermanentStreamPollError,
+	nextStreamPollDelay,
+	shouldPauseStreamPoll,
+	shouldStopAfterTransientErrors,
+	streamPollJitter,
+} from './streamPolling'
 
 export default new Vuex.Store({
 	state: {
@@ -279,7 +274,7 @@ export default new Vuex.Store({
 			}
 
 			const onVisibilityChange = () => {
-				if (document.hidden) {
+				if (shouldPauseStreamPoll(document.hidden)) {
 					if (state.streamPollInterval) {
 						clearTimeout(state.streamPollInterval)
 						commit('setStreamPollInterval', null)
@@ -301,14 +296,11 @@ export default new Vuex.Store({
 					return
 				}
 				state.streamPollingErrorCount += 1
-				if (state.streamPollingErrorCount >= STREAM_POLL_MAX_TRANSIENT_ERRORS) {
+				if (shouldStopAfterTransientErrors(state.streamPollingErrorCount)) {
 					dispatch('stopStreamPolling')
 					return
 				}
-				state.streamPollingRetryDelay = Math.min(
-					(state.streamPollingRetryDelay || STREAM_POLL_BASE_DELAY) * 2,
-					STREAM_POLL_MAX_DELAY
-				)
+				state.streamPollingRetryDelay = nextStreamPollDelay(state.streamPollingRetryDelay)
 				scheduleNext(streamPollJitter(state.streamPollingRetryDelay))
 			}
 
@@ -317,7 +309,7 @@ export default new Vuex.Store({
 					dispatch('stopStreamPolling')
 					return
 				}
-				if (document.hidden) {
+				if (shouldPauseStreamPoll(document.hidden)) {
 					return
 				}
 				if (state.connected) {

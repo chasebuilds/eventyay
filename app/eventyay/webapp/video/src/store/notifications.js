@@ -35,12 +35,19 @@ export default {
 	actions: {
 		// sets state from browser permission and localStorage
 		// TODO prevent switching of settings at app load
-		pollExternals({state, dispatch}) {
-			state.permission = notificationsSupported && Notification.permission
-			state.permissionPromptDismissed = !!localStorage.notificationPermissionPromptDismissed
-			const settings = loadSettings()
-			if (settings) {
-				state.settings = settings
+		pollExternals({state}) {
+			try {
+				state.permission = notificationsSupported && Notification.permission
+				state.permissionPromptDismissed = !!localStorage.notificationPermissionPromptDismissed
+				const settings = loadSettings()
+				if (settings) {
+					state.settings = settings
+				}
+			} catch (error) {
+				const status = error?.status ?? error?.response?.status
+				if ([401, 403].includes(status)) {
+					throw error
+				}
 			}
 		},
 		async askForPermission({state, dispatch}) {

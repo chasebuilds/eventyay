@@ -138,15 +138,25 @@ async function init({ token, inviteToken }) {
     setInterval(() => store.commit('updateNow'), 60000)
   }, 60000 - (Date.now() % 60000))
 
-  const pollExternalsIfVisible = () => {
-    if (!document.hidden) {
-      store.dispatch('notifications/pollExternals')
+  let notificationPollInterval = null
+  const pollExternalsIfVisible = async () => {
+    if (document.hidden) {
+      return
+    }
+    try {
+      await store.dispatch('notifications/pollExternals')
+    } catch (error) {
+      const status = error?.status ?? error?.response?.status
+      if ([401, 403].includes(status) && notificationPollInterval) {
+        clearInterval(notificationPollInterval)
+        notificationPollInterval = null
+      }
     }
   }
   const notificationPollJitter = Math.random() * 15000
   setTimeout(() => {
     pollExternalsIfVisible()
-    setInterval(pollExternalsIfVisible, 30000)
+    notificationPollInterval = setInterval(pollExternalsIfVisible, 30000)
   }, notificationPollJitter)
   window.__venueless__release = RELEASE
 

@@ -203,6 +203,8 @@ class SessionMiddleware(BaseSessionMiddleware):
                 return response
             if accessed:
                 patch_vary_headers(response, ('Cookie',))
+            if response.status_code == 404 and not modified:
+                return response
             if modified or settings.SESSION_SAVE_EVERY_REQUEST:
                 max_age = None
                 expires = None

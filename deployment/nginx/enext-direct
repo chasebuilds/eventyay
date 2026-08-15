@@ -1,3 +1,5 @@
+limit_req_zone $binary_remote_addr zone=scanner_limit:10m rate=10r/s;
+
 server {
 	server_name <SERVER_NAME>;
 
@@ -44,6 +46,8 @@ server {
 
 	# Drop common scanner probes. Paths are anchored so /.github is not blocked.
 	location ~* "^/(wp-admin(/|$)|wp-login(\.php)?$|phpmyadmin(/|$)|xmlrpc\.php$|\.env$|\.git(/|$))" {
+		limit_req zone=scanner_limit burst=20 nodelay;
+		limit_req_status 429;
 		return 444;
 	}
 
