@@ -28,10 +28,6 @@ export function streamPollJitter (ms) {
 	return ms + Math.random() * 2000
 }
 
-export function initialStreamPollDelay (connected) {
-	return connected ? Math.random() * 15000 : streamPollJitter(0)
-}
-
-export function usesHttpStreamFallback (connected, hasCurrentStream) {
-	return !connected || !hasCurrentStream
+export function usesHttpStreamFallback (connected) {
+	return !connected
 }

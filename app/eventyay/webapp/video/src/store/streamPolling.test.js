@@ -36,10 +36,9 @@ test('transient errors double the delay until the cap', () => {
 	assert.equal(nextStreamPollDelay(STREAM_POLL_MAX_DELAY), STREAM_POLL_MAX_DELAY)
 })
 
-test('HTTP fallback runs when the socket is down or the current stream is missing', () => {
-	assert.equal(usesHttpStreamFallback(true, true), false)
-	assert.equal(usesHttpStreamFallback(true, false), true)
-	assert.equal(usesHttpStreamFallback(false, true), true)
+test('HTTP fallback runs only when the socket is down', () => {
+	assert.equal(usesHttpStreamFallback(true), false)
+	assert.equal(usesHttpStreamFallback(false), true)
 })
 
 test('polling stops after five consecutive transient errors', () => {

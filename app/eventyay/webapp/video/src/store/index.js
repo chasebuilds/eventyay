@@ -15,7 +15,6 @@ import moment from 'lib/timetravelMoment'
 import { normalizeIframeConsentDomain } from 'lib/iframeConsentDomain'
 import {
 	STREAM_POLL_BASE_DELAY,
-	initialStreamPollDelay,
 	isPermanentStreamPollError,
 	nextStreamPollDelay,
 	shouldStopAfterTransientErrors,
@@ -271,8 +270,6 @@ export default new Vuex.Store({
 		startStreamPolling({state, commit, dispatch}, roomId) {
 			dispatch('stopStreamPolling')
 
-			const roomFor = () => state.rooms?.find(r => r.id === roomId)
-
 			const scheduleNext = (delay) => {
 				commit('setStreamPollInterval', setTimeout(tick, delay))
 			}
@@ -290,13 +287,10 @@ export default new Vuex.Store({
 				}
 			}
 
-			const handlePollError = (error, {reschedule = true} = {}) => {
+			const handlePollError = (error) => {
 				console.error('Current stream poll failed', {roomId, status: error.status})
 				if (isPermanentStreamPollError(error)) {
 					dispatch('stopStreamPolling')
-					return
-				}
-				if (!reschedule) {
 					return
 				}
 				state.streamPollingErrorCount += 1
@@ -316,30 +310,26 @@ export default new Vuex.Store({
 				if (document.hidden) {
 					return
 				}
-				const hasCurrentStream = !!roomFor()?.currentStream
-				if (!usesHttpStreamFallback(state.connected, hasCurrentStream)) {
+				if (!usesHttpStreamFallback(state.connected)) {
 					return
 				}
 				try {
 					await dispatch('fetchCurrentStream', roomId)
-					if (state.connected) {
-						return
-					}
 					state.streamPollingErrorCount = 0
 					state.streamPollingRetryDelay = STREAM_POLL_BASE_DELAY
 					scheduleNext(streamPollJitter(STREAM_POLL_BASE_DELAY))
 				} catch (error) {
-					handlePollError(error, {reschedule: !state.connected})
+					handlePollError(error)
 				}
 			}
 
 			state.streamVisibilityHandler = onVisibilityChange
 			document.addEventListener('visibilitychange', onVisibilityChange)
 
-			if (!usesHttpStreamFallback(state.connected, !!roomFor()?.currentStream)) {
+			if (!usesHttpStreamFallback(state.connected)) {
 				return
 			}
-			scheduleNext(initialStreamPollDelay(state.connected))
+			scheduleNext(streamPollJitter(0))
 		},
 		stopStreamPolling({state, commit}) {
 			if (state.streamPollInterval) {
