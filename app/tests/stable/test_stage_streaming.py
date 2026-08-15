@@ -378,18 +378,18 @@ def test_api_404_does_not_render_template(monkeypatch):
     get_template.assert_not_called()
 
 
-def test_html_404_returns_static_page(monkeypatch):
+def test_html_404_still_renders_template(monkeypatch):
     from django.http import Http404
     from django.test import RequestFactory
 
     from eventyay.base.views.errors import page_not_found
 
-    get_template = MagicMock()
-    monkeypatch.setattr('eventyay.base.views.errors.get_template', get_template)
+    template = MagicMock()
+    template.render.return_value = '<html>404</html>'
+    monkeypatch.setattr('eventyay.base.views.errors.get_template', lambda name: template)
     response = page_not_found(RequestFactory().get('/missing-page'), Http404())
     assert response.status_code == 404
-    assert b'404 Not Found' in response.content
-    get_template.assert_not_called()
+    template.render.assert_called_once()
 
 
 @contextmanager

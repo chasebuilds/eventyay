@@ -7,6 +7,7 @@ from django.http import (
 from django.middleware.csrf import REASON_NO_CSRF_COOKIE, REASON_NO_REFERER
 from django.template import TemplateDoesNotExist, loader
 from django.template.loader import get_template
+from django.utils.functional import Promise
 from django.utils.translation import gettext as _
 from django.views.decorators.csrf import requires_csrf_token
 from sentry_sdk import last_event_id
@@ -57,10 +58,23 @@ def page_not_found(request, exception):
     if wants_json_404(request):
         return JsonResponse({'detail': 'Not found.'}, status=404)
 
-    r = HttpResponseNotFound(
-        b'<html><body><h1>404 Not Found</h1></body></html>',
-        content_type='text/html',
-    )
+    exception_repr = exception.__class__.__name__
+    # Try to get an "interesting" exception message, if any (and not the ugly
+    # Resolver404 dictionary)
+    try:
+        message = exception.args[0]
+    except (AttributeError, IndexError):
+        pass
+    else:
+        if isinstance(message, (str, Promise)):
+            exception_repr = str(message)
+    context = {
+        'request_path': request.path,
+        'exception': exception_repr,
+    }
+    template = get_template('404.html')
+    body = template.render(context, request)
+    r = HttpResponseNotFound(body)
     r.xframe_options_exempt = True
     return r
 
