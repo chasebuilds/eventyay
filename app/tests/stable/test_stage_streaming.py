@@ -408,16 +408,24 @@ def overloaded_middleware(monkeypatch):
         LoadSheddingMiddleware.active_requests = previous
 
 
-def test_load_shedding_is_disabled_by_default():
+def test_load_shedding_is_enabled_by_default():
+    from eventyay.base.middleware import MAX_CONCURRENT_REQUESTS
+
+    assert MAX_CONCURRENT_REQUESTS == 16
+
+
+def test_load_shedding_can_be_disabled(monkeypatch):
     from django.http import HttpResponse
     from django.test import RequestFactory
 
+    from eventyay.base import middleware as middleware_module
     from eventyay.base.middleware import LoadSheddingMiddleware
 
-    middleware = LoadSheddingMiddleware(lambda request: HttpResponse('ok'))
+    monkeypatch.setattr(middleware_module, 'MAX_CONCURRENT_REQUESTS', 0)
     previous = LoadSheddingMiddleware.active_requests
     LoadSheddingMiddleware.active_requests = 10_000
     try:
+        middleware = LoadSheddingMiddleware(lambda request: HttpResponse('ok'))
         assert middleware(RequestFactory().get('/schedule/')).status_code == 200
     finally:
         LoadSheddingMiddleware.active_requests = previous

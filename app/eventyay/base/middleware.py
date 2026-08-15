@@ -440,9 +440,9 @@ class CustomCommonMiddleware(CommonMiddleware):
 
 
 try:
-    MAX_CONCURRENT_REQUESTS = int(os.environ.get('MAX_CONCURRENT_REQUESTS', '0'))
+    MAX_CONCURRENT_REQUESTS = int(os.environ.get('MAX_CONCURRENT_REQUESTS', '16'))
 except ValueError:
-    MAX_CONCURRENT_REQUESTS = 0
+    MAX_CONCURRENT_REQUESTS = 16
 LOAD_SHED_EXEMPT_PREFIXES = ('/healthcheck',)
 LOAD_SHED_EXEMPT_PATHS = ('/checkin/redeem/', '/checkinlists/')
 
@@ -458,7 +458,7 @@ def should_skip_session_save(response, modified):
 
 
 class LoadSheddingMiddleware:
-    """Optional per-process HTTP cap. Off unless MAX_CONCURRENT_REQUESTS is set."""
+    """Per-process HTTP cap. Default 16; set MAX_CONCURRENT_REQUESTS=0 to disable."""
 
     active_requests = 0
     lock = threading.Lock()
