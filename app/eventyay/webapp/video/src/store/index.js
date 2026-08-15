@@ -14,6 +14,19 @@ import notifications from './notifications'
 import moment from 'lib/timetravelMoment'
 import { normalizeIframeConsentDomain } from 'lib/iframeConsentDomain'
 
+const STREAM_POLL_BASE_DELAY = 60000
+const STREAM_POLL_MAX_DELAY = 300000
+const STREAM_POLL_MAX_TRANSIENT_ERRORS = 5
+const STREAM_POLL_PERMANENT_STATUSES = [400, 401, 403]
+
+function isPermanentStreamPollError(error) {
+	return STREAM_POLL_PERMANENT_STATUSES.includes(error?.status)
+}
+
+function streamPollJitter(ms) {
+	return ms + Math.random() * 2000
+}
+
 export default new Vuex.Store({
 	state: {
 		token: null,
@@ -36,6 +49,9 @@ export default new Vuex.Store({
 		autoplayUserSetting: !localStorage.disableAutoplay ? null : localStorage.disableAutoplay !== 'true',
 		stageStreamCollapsed: false,
 		streamPollInterval: null,
+		streamVisibilityHandler: null,
+		streamPollingErrorCount: 0,
+		streamPollingRetryDelay: 60000,
 		lastKnownStreamId: null,
 		now: moment(),
 		unblockedIframeDomains: new Set(
@@ -173,11 +189,17 @@ export default new Vuex.Store({
 				// 	// TODO return after profile update?
 				// }
 				dispatch('schedule/fetch', {root: true})
+				if (state.streamVisibilityHandler && state.activeRoom?.id) {
+					dispatch('startStreamPolling', state.activeRoom.id)
+				}
 			})
 			api.on('closed', (code) => {
 				state.connected = false
 				state.socketCloseCode = code
 				dispatch('chat/disconnected', {root: true})
+				if (state.streamVisibilityHandler && state.activeRoom?.id) {
+					dispatch('startStreamPolling', state.activeRoom.id)
+				}
 			})
 			api.on('error', error => {
 				switch (error.code) {
@@ -215,7 +237,7 @@ export default new Vuex.Store({
 			dispatch('chat/updateUser', {id: state.user.id, update})
 		},
 		async fetchCurrentStream({state, getters, commit}, roomId) {
-			if (!roomId || !state.connected) return
+			if (!roomId) return
 			const room = state.rooms?.find(r => r.id === roomId)
 			if (!room) return
 
@@ -231,7 +253,9 @@ export default new Vuex.Store({
 
 			const response = await fetch(url, { headers, credentials: 'include' })
 			if (!response.ok && response.status !== 404) {
-				throw new Error(`Failed to fetch: ${response.status}`)
+				const error = new Error(`Failed to fetch current stream: ${response.status}`)
+				error.status = response.status
+				throw error
 			}
 
 			const currentStream = response.status === 404 ? null : await response.json()
@@ -248,32 +272,95 @@ export default new Vuex.Store({
 			}
 		},
 		startStreamPolling({state, commit, dispatch}, roomId) {
-			if (state.streamPollInterval) {
-				clearInterval(state.streamPollInterval)
-			}
-			dispatch('fetchCurrentStream', roomId).catch(() => {
-				// Polling failures are non-critical, continue polling
-			})
+			dispatch('stopStreamPolling')
 
-			const intervalId = setInterval(async () => {
+			const scheduleNext = (delay) => {
+				commit('setStreamPollInterval', setTimeout(tick, delay))
+			}
+
+			const onVisibilityChange = () => {
+				if (document.hidden) {
+					if (state.streamPollInterval) {
+						clearTimeout(state.streamPollInterval)
+						commit('setStreamPollInterval', null)
+					}
+					return
+				}
+				if (!state.connected) {
+					scheduleNext(STREAM_POLL_BASE_DELAY)
+				}
+			}
+
+			const handlePollError = (error, {reschedule = true} = {}) => {
+				console.error('Current stream poll failed', {roomId, status: error.status})
+				if (isPermanentStreamPollError(error)) {
+					dispatch('stopStreamPolling')
+					return
+				}
+				if (!reschedule) {
+					return
+				}
+				state.streamPollingErrorCount += 1
+				if (state.streamPollingErrorCount >= STREAM_POLL_MAX_TRANSIENT_ERRORS) {
+					dispatch('stopStreamPolling')
+					return
+				}
+				state.streamPollingRetryDelay = Math.min(
+					(state.streamPollingRetryDelay || STREAM_POLL_BASE_DELAY) * 2,
+					STREAM_POLL_MAX_DELAY
+				)
+				scheduleNext(streamPollJitter(state.streamPollingRetryDelay))
+			}
+
+			const tick = async () => {
 				if (!state.activeRoom || state.activeRoom.id !== roomId) {
 					dispatch('stopStreamPolling')
 					return
 				}
-				if (!state.connected) return
+				if (document.hidden) {
+					return
+				}
+				if (state.connected) {
+					const room = state.rooms?.find(r => r.id === roomId)
+					if (!room?.currentStream) {
+						try {
+							await dispatch('fetchCurrentStream', roomId)
+						} catch (error) {
+							handlePollError(error, {reschedule: false})
+						}
+					}
+					return
+				}
 				try {
 					await dispatch('fetchCurrentStream', roomId)
-				} catch {
-					// Polling failures are non-critical, continue polling
+					state.streamPollingErrorCount = 0
+					state.streamPollingRetryDelay = STREAM_POLL_BASE_DELAY
+					scheduleNext(streamPollJitter(STREAM_POLL_BASE_DELAY))
+				} catch (error) {
+					handlePollError(error)
 				}
-			}, 10000)
-			commit('setStreamPollInterval', intervalId)
+			}
+
+			state.streamVisibilityHandler = onVisibilityChange
+			document.addEventListener('visibilitychange', onVisibilityChange)
+
+			const room = state.rooms?.find(r => r.id === roomId)
+			if (state.connected && room?.currentStream) {
+				return
+			}
+			scheduleNext(state.connected ? Math.random() * 15000 : streamPollJitter(0))
 		},
 		stopStreamPolling({state, commit}) {
 			if (state.streamPollInterval) {
-				clearInterval(state.streamPollInterval)
+				clearTimeout(state.streamPollInterval)
 				commit('setStreamPollInterval', null)
 			}
+			if (state.streamVisibilityHandler) {
+				document.removeEventListener('visibilitychange', state.streamVisibilityHandler)
+				state.streamVisibilityHandler = null
+			}
+			state.streamPollingErrorCount = 0
+			state.streamPollingRetryDelay = STREAM_POLL_BASE_DELAY
 		},
 		async adminUpdateUser({dispatch}, update) {
 			await api.call('user.admin.update', update)

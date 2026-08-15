@@ -3,6 +3,7 @@ import sys
 from asgiref.sync import async_to_sync
 from channels.db import database_sync_to_async
 from channels.layers import get_channel_layer
+from django.core.cache import cache
 from django.db.transaction import atomic
 from django.dispatch import receiver
 from django.utils.timezone import now
@@ -20,6 +21,54 @@ from eventyay.base.models.room import (
 from eventyay.base.services.user import get_public_users
 from eventyay.base.signals import periodic_task
 from eventyay.features.live.channels import GROUP_ROOM
+
+
+NONE_SENTINEL = 'none'
+
+
+def current_stream_cache_key(room_id):
+    return f'stream:current:{room_id}'
+
+
+def invalidate_current_stream_cache(room_id):
+    cache.delete(current_stream_cache_key(room_id))
+
+
+def _isoformat(value):
+    return value.isoformat() if value else None
+
+
+def _serialize_current_stream(current):
+    return {
+        'id': current.pk,
+        'room': current.room_id,
+        'title': current.title,
+        'url': current.url,
+        'start_time': _isoformat(current.start_time),
+        'end_time': _isoformat(current.end_time),
+        'stream_type': current.stream_type,
+        'config': current.config,
+        'created_at': _isoformat(current.created_at),
+        'updated_at': _isoformat(current.updated_at),
+    }
+
+
+def get_cached_current_stream_data(room):
+    """Return serialized current stream for a room, or None if idle."""
+    key = current_stream_cache_key(room.pk)
+    cached = cache.get(key)
+    if cached is not None:
+        return None if cached == NONE_SENTINEL else cached
+
+    current = room.get_current_stream()
+    if not current:
+        cache.set(key, NONE_SENTINEL, 30)
+        return None
+
+    data = _serialize_current_stream(current)
+    remaining = int((current.end_time - now()).total_seconds())
+    cache.set(key, data, min(60, max(1, remaining)))
+    return data
 
 
 @database_sync_to_async
@@ -271,7 +320,6 @@ async def broadcast_stream_change(room_id, stream_schedule, reload=False):
 @receiver(signal=periodic_task)
 @scopes_disabled()
 def check_stream_schedule_changes(sender, **kwargs):
-    from django.core.cache import cache
 
     # Keep the last broadcast marker stable across periodic runs to avoid repeated rebroadcasts.
     cache_timeout = None

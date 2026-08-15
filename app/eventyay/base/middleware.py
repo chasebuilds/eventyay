@@ -1,9 +1,11 @@
+import os
+import threading
 import zoneinfo
 from collections import OrderedDict
 from urllib.parse import urlsplit
 
 from django.conf import settings
-from django.http import Http404, HttpRequest, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.middleware.common import CommonMiddleware
 from django.urls import get_script_prefix
 from django.utils import timezone, translation
@@ -435,3 +437,50 @@ class CustomCommonMiddleware(CommonMiddleware):
         if request.method in ('POST', 'PUT', 'PATCH'):
             raise Http404('Please append a / at the end of the URL')
         return new_path
+
+
+try:
+    MAX_CONCURRENT_REQUESTS = int(os.environ.get('MAX_CONCURRENT_REQUESTS', '0'))
+except ValueError:
+    MAX_CONCURRENT_REQUESTS = 0
+LOAD_SHED_EXEMPT_PREFIXES = ('/healthcheck',)
+LOAD_SHED_EXEMPT_PATHS = ('/checkin/redeem/', '/checkinlists/')
+
+
+def _is_load_shed_exempt(path):
+    return path.startswith(LOAD_SHED_EXEMPT_PREFIXES) or any(
+        fragment in path for fragment in LOAD_SHED_EXEMPT_PATHS
+    )
+
+
+class LoadSheddingMiddleware:
+    """Optional per-process HTTP cap. Off unless MAX_CONCURRENT_REQUESTS is set."""
+
+    active_requests = 0
+    lock = threading.Lock()
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if MAX_CONCURRENT_REQUESTS <= 0:
+            return self.get_response(request)
+        if _is_load_shed_exempt(request.path):
+            return self.get_response(request)
+
+        cls = type(self)
+        with cls.lock:
+            if cls.active_requests >= MAX_CONCURRENT_REQUESTS:
+                response = JsonResponse(
+                    {'detail': 'Server is temporarily overloaded. Please try again shortly.'},
+                    status=503,
+                )
+                response['Retry-After'] = '10'
+                return response
+            cls.active_requests += 1
+
+        try:
+            return self.get_response(request)
+        finally:
+            with cls.lock:
+                cls.active_requests -= 1

@@ -16,6 +16,7 @@ from eventyay.base.exporters.room_broadcast import (
     VideoRoomBroadcastConfigurationExporter,
 )
 from eventyay.base.models.room import Room
+from eventyay.base.services.room import get_cached_current_stream_data
 
 
 class RoomPagination(pagination.LimitOffsetPagination):
@@ -115,10 +116,9 @@ class RoomViewSet(PretalxViewSetMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="streams/current")
     def current_stream(self, request, pk=None, **kwargs):
         room = self.get_object()
-        current = room.get_current_stream()
-        if current:
-            serializer = StreamScheduleSerializer(current)
-            return Response(serializer.data)
+        data = get_cached_current_stream_data(room)
+        if data:
+            return Response(data)
         return Response(status=404)
 
     @extend_schema(

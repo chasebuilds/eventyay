@@ -1,15 +1,20 @@
 import datetime as dt
 import importlib
+from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from asgiref.sync import async_to_sync
+from django.test import override_settings
 from django.utils.timezone import now
 
 from eventyay.base.models import Room
 from eventyay.base.models.stream_schedule import StreamSchedule
 from eventyay.base.services import event as event_service
 from eventyay.base.services import room as room_service
+
 
 stream_schedule_migration = importlib.import_module(
     "eventyay.base.migrations.0034_migrate_native_stream_schedules"
@@ -278,3 +283,203 @@ def test_clear_stream_schedules_keeps_schedules_when_stage_stays_schedule_driven
 )
 def test_uses_schedule_driven_stage(module_config, expected):
     assert room_service.uses_schedule_driven_stage(module_config) is expected
+
+
+LOCMEM_CACHE = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'stage-stream-cache-tests',
+    }
+}
+
+
+def _fake_stream():
+    stamp = now()
+    return SimpleNamespace(
+        pk=9,
+        room_id=3,
+        title='Live',
+        url='https://example.com/live.m3u8',
+        start_time=stamp,
+        end_time=stamp + dt.timedelta(hours=1),
+        stream_type='hls',
+        config={},
+        created_at=stamp,
+        updated_at=stamp,
+    )
+
+
+@override_settings(CACHES=LOCMEM_CACHE)
+def test_cached_current_stream_avoids_repeat_query():
+    from django.core.cache import cache
+
+    cache.clear()
+    stream = _fake_stream()
+    room = SimpleNamespace(pk=3, get_current_stream=lambda: stream)
+
+    data = room_service.get_cached_current_stream_data(room)
+    assert data['url'] == 'https://example.com/live.m3u8'
+
+    room.get_current_stream = lambda: (_ for _ in ()).throw(AssertionError('db'))
+    cached = room_service.get_cached_current_stream_data(room)
+    assert cached['url'] == 'https://example.com/live.m3u8'
+
+
+@override_settings(CACHES=LOCMEM_CACHE)
+def test_invalidate_current_stream_cache_forces_lookup():
+    from django.core.cache import cache
+
+    cache.clear()
+    stream = _fake_stream()
+    lookups = []
+
+    def lookup():
+        lookups.append(1)
+        return stream
+
+    room = SimpleNamespace(pk=3, get_current_stream=lookup)
+    room_service.get_cached_current_stream_data(room)
+    room_service.invalidate_current_stream_cache(3)
+    room_service.get_cached_current_stream_data(room)
+    assert lookups == [1, 1]
+
+
+def test_room_config_includes_cached_current_stream(monkeypatch):
+    monkeypatch.setattr(
+        event_service,
+        'get_cached_current_stream_data',
+        lambda room: {'url': 'https://example.com/live.m3u8'},
+    )
+    room = SimpleNamespace(
+        id=1,
+        name='Stage',
+        description='',
+        picture=None,
+        import_id='',
+        pretalx_id=None,
+        force_join=False,
+        schedule_data=None,
+        module_config=[],
+    )
+    config = event_service.get_room_config(room, [])
+    assert config['currentStream']['url'] == 'https://example.com/live.m3u8'
+
+
+def test_api_404_does_not_render_template(monkeypatch):
+    from django.http import Http404
+    from django.test import RequestFactory
+
+    from eventyay.base.views.errors import page_not_found
+
+    get_template = MagicMock()
+    monkeypatch.setattr('eventyay.base.views.errors.get_template', get_template)
+    response = page_not_found(RequestFactory().get('/api/v1/does-not-exist'), Http404())
+    assert response.status_code == 404
+    get_template.assert_not_called()
+
+
+def test_html_404_still_renders_template(monkeypatch):
+    from django.http import Http404
+    from django.test import RequestFactory
+
+    from eventyay.base.views.errors import page_not_found
+
+    template = MagicMock()
+    template.render.return_value = '<html>404</html>'
+    monkeypatch.setattr('eventyay.base.views.errors.get_template', lambda name: template)
+    response = page_not_found(RequestFactory().get('/missing-page'), Http404())
+    assert response.status_code == 404
+    template.render.assert_called_once()
+
+
+@contextmanager
+def overloaded_middleware(monkeypatch):
+    from django.http import HttpResponse
+
+    from eventyay.base import middleware as middleware_module
+    from eventyay.base.middleware import LoadSheddingMiddleware
+
+    monkeypatch.setattr(middleware_module, 'MAX_CONCURRENT_REQUESTS', 16)
+    previous = LoadSheddingMiddleware.active_requests
+    LoadSheddingMiddleware.active_requests = 16
+    try:
+        yield LoadSheddingMiddleware(lambda request: HttpResponse('ok'))
+    finally:
+        LoadSheddingMiddleware.active_requests = previous
+
+
+def test_load_shedding_is_disabled_by_default():
+    from django.http import HttpResponse
+    from django.test import RequestFactory
+
+    from eventyay.base.middleware import LoadSheddingMiddleware
+
+    middleware = LoadSheddingMiddleware(lambda request: HttpResponse('ok'))
+    previous = LoadSheddingMiddleware.active_requests
+    LoadSheddingMiddleware.active_requests = 10_000
+    try:
+        assert middleware(RequestFactory().get('/schedule/')).status_code == 200
+    finally:
+        LoadSheddingMiddleware.active_requests = previous
+
+
+def test_load_shedding_returns_503(monkeypatch):
+    from django.test import RequestFactory
+
+    with overloaded_middleware(monkeypatch) as middleware:
+        response = middleware(RequestFactory().get('/schedule/'))
+        assert response.status_code == 503
+        assert response['Retry-After'] == '10'
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        '/healthcheck/',
+        '/api/v1/organizers/wm/checkin/redeem/',
+        '/api/v1/organizers/wm/events/wm/checkinlists/1/positions/',
+    ],
+)
+def test_load_shedding_exempts_checkin_and_health(path, monkeypatch):
+    from django.test import RequestFactory
+
+    with overloaded_middleware(monkeypatch) as middleware:
+        assert middleware(RequestFactory().get(path)).status_code == 200
+
+
+def test_heavy_tasks_routed_to_longrunning():
+    from django.conf import settings
+
+    routes = settings.CELERY_TASK_ROUTES
+    for name in (
+        'eventyay.plugins.badges.tasks.*',
+        'eventyay.base.services.export.*',
+        'eventyay.base.services.orderimport.*',
+        'eventyay.features.importers.tasks.*',
+        'eventyay.base.services.tickets.generate',
+        'pretalx.agenda.export_schedule_html',
+    ):
+        assert routes[name]['queue'] == 'longrunning'
+
+
+def test_gunicorn_and_celery_worker_isolation():
+    compose = Path(__file__).resolve().parents[3] / 'deployment' / 'docker-compose.yml'
+    text = compose.read_text()
+    assert '--worker-class gthread' in text
+    assert '--workers 2' in text
+    assert '--threads 4' in text
+    assert '--timeout 120' in text
+    assert '-c 1' in text
+    assert '--prefetch-multiplier=1' in text
+    assert '-Q default,notifications' not in text
+    assert 'worker-heavy' not in text
+
+
+def test_nginx_drops_scanner_paths():
+    nginx = Path(__file__).resolve().parents[3] / 'deployment' / 'nginx' / 'enext-direct'
+    text = nginx.read_text()
+    assert 'return 444' in text
+    assert 'wp-admin' in text
+    assert '.env' in text
+    assert '.git(/|$)' in text
+    assert 'backlog=4096' in text
